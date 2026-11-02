@@ -39,7 +39,7 @@ function sosMarkerTitle(classification: "tough" | "soft"): string {
  *  T/S marker for a tough/soft-schedule flag only — neutral units get
  *  nothing. The marker is deliberately muted (not the tier's hi/lo colour)
  *  so it never reads as a second quality tint on top of the rank's own. */
-export function RankPill({ rank, sos }: { rank: number; sos?: UnitSos }) {
+export function RankPill({ rank, sos }: { rank: number; sos?: UnitSos | null }) {
   const tier = rankTier3(rank);
   const style =
     tier === "hi"

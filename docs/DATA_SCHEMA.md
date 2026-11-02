@@ -576,6 +576,20 @@ other changes.
   }
 }
 ```
+**In-season blend.** By default `build_matchups.py` writes a blend rather than
+the pure-2025 file above: per unit, `epa = w * (2026 season-to-date EPA/play)
++ (1 - w) * (2025 EPA/play)` with `w = n / (n + k)`, `n` = the team's 2026
+games played (from the TEAM board of `leaderboards/season/2026.json`, which
+`refresh_week.ts` rebuilds first), and `rank` re-derived from the blended EPA.
+`k` per unit (`BLEND_K` in `build_matchups.py`, estimated by
+`ingest/estimate_blend_k.py` from 2015–2025 history) is the number of games at
+which the two weigh equally. The blended file has `"season_basis": "2025+2026"`,
+a top-level `blend` object (`seasons`, `k`, `games_2026` per team, `sos`), and
+`"sos": null` on every unit — SOS is parked until a 2026 schedule has enough
+games (consumers treat a null/absent `sos` as "no marker"). `python
+build_matchups.py --pure-2025` reproduces the previous pure-2025 file, with
+2025 SOS, byte for byte.
+
 `epa`/`epa_allowed`/`rank` are as before (rank 1 = best; offence ranked by
 higher EPA/play, defence by lower EPA/play allowed —
 `offense.by_play_type.{rush,pass}.epa_per_play` and

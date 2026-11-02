@@ -408,8 +408,28 @@ function main(): void {
 
   run("git", ["pull"], "git pull");
 
+  // 2026 season-to-date leaderboards (TEAM + QB/RB/WR/TE). Runs FIRST because
+  // build_matchups.py (below) blends the TEAM board's 2026 unit EPA into
+  // unit_ratings.json, so the board must already reflect this run's games. It
+  // pulls its own fresh PBP via process_season(2026)/_team_season_metrics(2026)
+  // and is the EXACT command a one-off manual rebuild already used
+  // (build_team_leaderboards_2026() / build_player_leaderboards_2026() in
+  // ingest/build.py) — no new computation, and it never touches
+  // career.json/records.json/any 2015-2025 season file, only
+  // leaderboards/season/2026.json.
+  const leaderboardsBefore = readJson<LeaderboardsDocLite>(LEADERBOARDS_2026_PATH);
+  run(
+    pythonExe(),
+    [path.join(REPO_ROOT, "ingest", "build.py"), "--leaderboards-2026"],
+    "refresh 2026 leaderboards (TEAM + QB/RB/WR/TE season-to-date boards)"
+  );
+  const leaderboardsAfter = readJson<LeaderboardsDocLite>(LEADERBOARDS_2026_PATH);
+  if (!leaderboardsAfter) {
+    throw new Error("leaderboards/season/2026.json missing after `build.py --leaderboards-2026` ran");
+  }
+
   const scheduleBefore = readJson<ScheduleDoc>(SCHEDULE_PATH);
-  run(pythonExe(), [path.join(REPO_ROOT, "ingest", "build_matchups.py")], "refresh schedule + scores (import_schedules)");
+  run(pythonExe(), [path.join(REPO_ROOT, "ingest", "build_matchups.py")], "refresh schedule + scores (import_schedules) and blended unit ratings");
   const scheduleAfter = readJson<ScheduleDoc>(SCHEDULE_PATH);
   if (!scheduleAfter) throw new Error("schedule_2026.json missing after build_matchups.py ran");
 
@@ -427,26 +447,6 @@ function main(): void {
     [path.join(REPO_ROOT, "ingest", "build_spotlights.py")],
     "refresh depth charts + injuries, rebuild spotlights (team_players.json)"
   );
-
-  // 2026 season-to-date leaderboards (TEAM + QB/RB/WR/TE) — independent of
-  // the matchups/predictions steps (pulls its own fresh PBP via
-  // process_season(2026)/_team_season_metrics(2026)) but grouped here as
-  // another weekly-refresh input, same as depth charts/injuries above. This
-  // is the EXACT command a one-off manual rebuild already used
-  // (build_team_leaderboards_2026() / build_player_leaderboards_2026() in
-  // ingest/build.py) — no new computation, and it never touches
-  // career.json/records.json/any 2015-2025 season file, only
-  // leaderboards/season/2026.json.
-  const leaderboardsBefore = readJson<LeaderboardsDocLite>(LEADERBOARDS_2026_PATH);
-  run(
-    pythonExe(),
-    [path.join(REPO_ROOT, "ingest", "build.py"), "--leaderboards-2026"],
-    "refresh 2026 leaderboards (TEAM + QB/RB/WR/TE season-to-date boards)"
-  );
-  const leaderboardsAfter = readJson<LeaderboardsDocLite>(LEADERBOARDS_2026_PATH);
-  if (!leaderboardsAfter) {
-    throw new Error("leaderboards/season/2026.json missing after `build.py --leaderboards-2026` ran");
-  }
 
   const ratingsDoc = readJson<UnitRatingsDoc>(RATINGS_PATH);
   if (!ratingsDoc) throw new Error("unit_ratings.json missing");

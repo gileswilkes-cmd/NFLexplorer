@@ -26,7 +26,11 @@ const scheduleDoc: ScheduleDoc = JSON.parse(
 
 const week = process.argv[2] ?? defaultWeek(scheduleDoc);
 console.log(`Week ${week} — unit matchups, sorted by interest score`);
-console.log(`(ratings basis: ${ratingsDoc.season_basis} EPA/play, pure — no offseason adjustment)\n`);
+console.log(
+  typeof ratingsDoc.season_basis === "number"
+    ? `(ratings basis: ${ratingsDoc.season_basis} EPA/play, pure — no offseason adjustment)\n`
+    : `(ratings basis: ${ratingsDoc.season_basis} blended EPA/play; SOS parked)\n`
+);
 
 const games = computeWeekMatchups(week, scheduleDoc, ratingsDoc);
 if (games.length === 0) {

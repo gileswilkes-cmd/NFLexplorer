@@ -1,18 +1,24 @@
 """Build step for the weekly unit-matchup product (docs/MATCHUPS_SPEC.md).
 
 Two outputs, both read straight by src/lib/matchups.ts (computed client-side):
-  public/data/matchups/unit_ratings.json  32 teams x 4 units, 2025 EPA/play + 1-32 rank
+  public/data/matchups/unit_ratings.json  32 teams x 4 units, blended 2025 + 2026-to-date
+                                          EPA/play + 1-32 rank (see build_unit_ratings)
   public/data/matchups/schedule_2026.json the 2026 REG-season schedule, keyed by week
 
-Requires Python 3.11 (same nfl_data_py constraint as ingest/build.py) and the
-existing public/data/teams/{fr}.json files (Phase 3 team data) already built.
+Requires Python 3.11 (same nfl_data_py constraint as ingest/build.py), the
+existing public/data/teams/{fr}.json files (Phase 3 team data), and — for the
+blend — public/data/leaderboards/season/2026.json (build.py --leaderboards-2026,
+which refresh_week.ts runs first).
 
 Usage:
-    python build_matchups.py
+    python build_matchups.py                      # blended ratings + schedule
+    python build_matchups.py --pure-2025          # the old pure-2025 ratings (with 2025 SOS)
+    python build_matchups.py --ratings-only --out-dir <dir>   # stage the ratings elsewhere
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -23,10 +29,28 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build import DATA_DIR, REPO_ROOT, SCHEMA_VERSION, fetch_schedules, write_json  # noqa: E402
 
-RATINGS_BASIS_SEASON = 2025
+RATINGS_BASIS_SEASON = 2025   # the prior-season baseline
+CURRENT_SEASON = 2026         # the season being blended in
 SCHEDULE_SEASON = 2026
+BLENDED_BASIS = f"{RATINGS_BASIS_SEASON}+{CURRENT_SEASON}"
 
 UNIT_KEYS = ("run_off", "pass_off", "run_def", "pass_def")
+
+# In-season blend: rating = w * (2026-to-date EPA) + (1 - w) * (2025 EPA), with
+# w = n / (n + k), n = that team's 2026 games played. k is the number of games
+# at which the two weigh equally, per unit. Estimated by ingest/estimate_blend_k.py
+# from 2015-2025 history (best predictor of rest-of-season unit EPA/play from a
+# season-to-date / prior-season blend, checkpoints at 4-10 games, 2016-2025
+# seasons); re-run it to refresh these.
+BLEND_K = {"pass_off": 5, "run_off": 8, "pass_def": 10, "run_def": 12}
+
+# Where each unit's 2026-to-date EPA lives on the 2026 TEAM leaderboard.
+BOARD_TAG = {
+    "pass_off": "offense:by_play_type.pass.epa_per_play",
+    "run_off": "offense:by_play_type.rush.epa_per_play",
+    "pass_def": "defense:by_play_type.pass.epa_per_play_allowed",
+    "run_def": "defense:by_play_type.rush.epa_per_play_allowed",
+}
 
 # A unit's SOS looks at the rank of the specific opposing unit it lined up
 # against each week (docs/MATCHUPS_SOS.md) — an offence faces the opposing
@@ -45,8 +69,8 @@ def _dig(d: dict, *keys):
     return d
 
 
-def build_unit_ratings() -> dict:
-    """Read each teams/{fr}.json, pull the 2025 by_play_type EPA, rank 1-32."""
+def load_raw_2025() -> dict[str, dict]:
+    """Each teams/{fr}.json's 2025 by_play_type EPA/play, one dict per franchise."""
     team_files = sorted(
         p for p in (DATA_DIR / "teams").glob("*.json") if p.name != "index.json"
     )
@@ -73,37 +97,110 @@ def build_unit_ratings() -> dict:
         raise SystemExit(f"missing EPA values for: {missing}")
     if len(raw) != 32:
         print(f"  !! warning: expected 32 franchises, got {len(raw)}")
+    return raw
 
-    # Offense: higher EPA/play = better -> rank 1. Defense: lower EPA/play
-    # allowed = better -> rank 1 (spec: "defensive ranks treat lower
-    # EPA-allowed as rank 1").
-    def ranks_for(metric_key: str, *, higher_is_better: bool) -> dict[str, int]:
-        ordered = sorted(raw.items(), key=lambda kv: kv[1][metric_key], reverse=higher_is_better)
-        return {fr: i + 1 for i, (fr, _) in enumerate(ordered)}
 
-    unit_ranks = {
-        "run_off": ranks_for("run_off_epa", higher_is_better=True),
-        "pass_off": ranks_for("pass_off_epa", higher_is_better=True),
-        "run_def": ranks_for("run_def_epa", higher_is_better=False),
-        "pass_def": ranks_for("pass_def_epa", higher_is_better=False),
+def load_2026_to_date() -> tuple[dict[str, dict[str, float]], dict[str, int]]:
+    """2026 season-to-date unit EPA/play and games played per team, from the
+    TEAM board of leaderboards/season/2026.json (build.py --leaderboards-2026,
+    which uses the same _team_season_metrics() play filter as the 2025 numbers,
+    so the two are like for like). Returns ({fr: {unit: epa}}, {fr: games})."""
+    path = DATA_DIR / "leaderboards" / "season" / f"{CURRENT_SEASON}.json"
+    if not path.exists():
+        raise SystemExit(f"{path} missing — run `python build.py --leaderboards-2026` first")
+    boards = json.loads(path.read_text(encoding="utf-8")).get("boards", {}).get("TEAM", {})
+    epa: dict[str, dict[str, float]] = {}
+    games: dict[str, int] = {}
+    for unit, tag in BOARD_TAG.items():
+        if tag not in boards:
+            raise SystemExit(f"{path.name}: TEAM board has no {tag!r}")
+        for e in boards[tag]["entries"]:
+            epa.setdefault(e["id"], {})[unit] = e["value"]
+            games[e["id"]] = e["games"]
+    return epa, games
+
+
+def blend_weight(n: int, k: float) -> float:
+    """Weight on the 2026-to-date number after n games: n / (n + k)."""
+    return n / (n + k) if n > 0 else 0.0
+
+
+def rank_units(metric: dict[str, dict[str, float]]) -> dict[str, dict[str, int]]:
+    """unit -> {fr: rank 1-32}. Offence: higher EPA/play = better -> rank 1.
+    Defence: lower EPA/play allowed = better -> rank 1 (spec: "defensive ranks
+    treat lower EPA-allowed as rank 1")."""
+    out = {}
+    for unit in UNIT_KEYS:
+        ordered = sorted(metric.items(), key=lambda kv: kv[1][unit], reverse=unit.endswith("_off"))
+        out[unit] = {fr: i + 1 for i, (fr, _) in enumerate(ordered)}
+    return out
+
+
+def build_unit_ratings(pure_2025: bool = False) -> dict:
+    """unit_ratings.json: 32 teams x 4 units of {epa | epa_allowed, rank, sos}.
+
+    Default is the in-season blend of 2025 and 2026-to-date unit EPA/play
+    (BLEND_K, blend_weight), with ranks re-derived from the blended EPA. SOS is
+    parked in the blend (`sos: null`; no pill on the card): 6-8 games of 2026
+    schedule is too thin for a stable SOS, and the 2025 SOS no longer describes
+    the ranks it would sit next to. Proper 2026 SOS is a deferred follow-up.
+
+    pure_2025=True reproduces the previous file (2025 EPA, 2025 SOS).
+    """
+    raw = load_raw_2025()
+    base = {
+        fr: {
+            "run_off": v["run_off_epa"], "pass_off": v["pass_off_epa"],
+            "run_def": v["run_def_epa"], "pass_def": v["pass_def_epa"],
+        }
+        for fr, v in raw.items()
     }
 
-    sos = build_sos(list(raw.keys()), unit_ranks)
-
-    teams = {}
-    for fr, v in raw.items():
-        teams[fr] = {
-            "run_off": {"epa": v["run_off_epa"], "rank": unit_ranks["run_off"][fr], "sos": sos["run_off"][fr]},
-            "pass_off": {"epa": v["pass_off_epa"], "rank": unit_ranks["pass_off"][fr], "sos": sos["pass_off"][fr]},
-            "run_def": {"epa_allowed": v["run_def_epa"], "rank": unit_ranks["run_def"][fr], "sos": sos["run_def"][fr]},
-            "pass_def": {"epa_allowed": v["pass_def_epa"], "rank": unit_ranks["pass_def"][fr], "sos": sos["pass_def"][fr]},
+    if pure_2025:
+        unit_ranks = rank_units(base)
+        sos = build_sos(list(base.keys()), unit_ranks)
+        value, season_basis, blend = base, RATINGS_BASIS_SEASON, None
+    else:
+        cur, games = load_2026_to_date()
+        value = {}
+        for fr, units in base.items():
+            n = games.get(fr, 0)
+            if fr not in cur or n == 0:
+                print(f"  !! {fr}: no {CURRENT_SEASON} data, using pure {RATINGS_BASIS_SEASON}")
+            value[fr] = {}
+            for unit in UNIT_KEYS:
+                w = blend_weight(n, BLEND_K[unit]) if fr in cur else 0.0
+                cur_epa = cur[fr][unit] if fr in cur else 0.0
+                value[fr][unit] = w * cur_epa + (1 - w) * units[unit]
+        unit_ranks = rank_units(value)
+        sos = None
+        season_basis = BLENDED_BASIS
+        blend = {
+            "seasons": [RATINGS_BASIS_SEASON, CURRENT_SEASON],
+            "k": dict(BLEND_K),
+            "games_2026": {fr: games.get(fr, 0) for fr in sorted(base)},
+            "sos": "parked",
         }
 
-    return {"schema_version": SCHEMA_VERSION, "season_basis": RATINGS_BASIS_SEASON, "teams": teams}
+    def unit_entry(fr: str, unit: str) -> dict:
+        epa_key = "epa_allowed" if unit.endswith("_def") else "epa"
+        return {
+            epa_key: round(value[fr][unit], 3),
+            "rank": unit_ranks[unit][fr],
+            "sos": None if sos is None else sos[unit][fr],
+        }
+
+    teams = {fr: {unit: unit_entry(fr, unit) for unit in UNIT_KEYS} for fr in raw}
+    doc = {"schema_version": SCHEMA_VERSION, "season_basis": season_basis}
+    if blend:
+        doc["blend"] = blend
+    doc["teams"] = teams
+    return doc
 
 
 def build_sos(franchises: list[str], unit_ranks: dict[str, dict[str, int]]) -> dict[str, dict[str, dict]]:
-    """For each team's each unit, the avg raw rank of the opposing units it
+    """(Pure-2025 mode only; parked in the blend.) For each team's each unit,
+    the avg raw rank of the opposing units it
     faced in its 2025 REG-season games (docs/MATCHUPS_SOS.md) — one pass over
     the already-computed raw ranks, not circular. Classified into terciles
     per unit type: lowest third of avg-opponent-rank = "tough" (faced strong
@@ -172,25 +269,36 @@ def build_schedule() -> dict:
 
 
 def main() -> None:
-    out_dir = DATA_DIR / "matchups"
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--pure-2025", action="store_true", help="write the old pure-2025 ratings (with 2025 SOS)")
+    ap.add_argument("--ratings-only", action="store_true", help="skip the schedule pull")
+    ap.add_argument("--out-dir", type=Path, default=DATA_DIR / "matchups", help="output directory (default public/data/matchups)")
+    args = ap.parse_args()
+    out_dir: Path = args.out_dir
 
-    print(f"Checking import_schedules({SCHEDULE_SEASON})...")
-    schedule_doc = build_schedule()
-    n_games = sum(len(g) for g in schedule_doc["weeks"].values())
-    n_weeks = len(schedule_doc["weeks"])
-    print(f"  OK: {n_games} REG games across {n_weeks} weeks")
+    schedule_doc = None
+    if not args.ratings_only:
+        print(f"Checking import_schedules({SCHEDULE_SEASON})...")
+        schedule_doc = build_schedule()
+        n_games = sum(len(g) for g in schedule_doc["weeks"].values())
+        n_weeks = len(schedule_doc["weeks"])
+        print(f"  OK: {n_games} REG games across {n_weeks} weeks")
 
-    print("Building unit_ratings.json from 2025 team data...")
-    ratings_doc = build_unit_ratings()
+    if args.pure_2025:
+        print("Building unit_ratings.json from 2025 team data (pure)...")
+    else:
+        print(f"Building unit_ratings.json: {BLENDED_BASIS} blend, k={BLEND_K}...")
+    ratings_doc = build_unit_ratings(pure_2025=args.pure_2025)
     print(f"  {len(ratings_doc['teams'])} franchises rated")
 
     rpath = out_dir / "unit_ratings.json"
     write_json(rpath, ratings_doc)
-    print(f"  wrote {rpath.relative_to(REPO_ROOT)}")
+    print(f"  wrote {rpath}")
 
-    spath = out_dir / "schedule_2026.json"
-    write_json(spath, schedule_doc)
-    print(f"  wrote {spath.relative_to(REPO_ROOT)}")
+    if schedule_doc is not None:
+        spath = out_dir / "schedule_2026.json"
+        write_json(spath, schedule_doc)
+        print(f"  wrote {spath}")
 
 
 if __name__ == "__main__":

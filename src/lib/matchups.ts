@@ -19,13 +19,16 @@ export interface UnitSos {
 export interface UnitOffRating {
   epa: number;
   rank: number; // 1 = best in the league
-  sos: UnitSos;
+  /** null (or absent) = not available, e.g. the in-season blend parks SOS
+   *  until a 2026 schedule has enough games; the card shows no SOS marker. */
+  sos?: UnitSos | null;
 }
 
 export interface UnitDefRating {
   epa_allowed: number;
   rank: number; // 1 = best (stingiest) in the league
-  sos: UnitSos;
+  /** see UnitOffRating.sos */
+  sos?: UnitSos | null;
 }
 
 export interface TeamUnitRatings {
@@ -37,7 +40,17 @@ export interface TeamUnitRatings {
 
 export interface UnitRatingsDoc {
   schema_version: number;
-  season_basis: number;
+  /** A bare season (2025) for a pure single-season file, or a string such as
+   *  "2025+2026" for the in-season blend (ingest/build_matchups.py). Display
+   *  only; nothing branches on it. */
+  season_basis: number | string;
+  /** Present on the blended file only: how the ratings were blended. */
+  blend?: {
+    seasons: number[];
+    k: Record<"pass_off" | "run_off" | "pass_def" | "run_def", number>;
+    games_2026: Record<string, number>;
+    sos: string;
+  };
   teams: Record<string, TeamUnitRatings>;
 }
 
@@ -76,8 +89,8 @@ export interface UnitMatchup {
   defRank: number;
   offEpa: number;
   defEpaAllowed: number;
-  offSos: UnitSos;
-  defSos: UnitSos;
+  offSos: UnitSos | null;
+  defSos: UnitSos | null;
   /** defense_rank - offense_rank in offence-favoured terms: positive = offence favoured. */
   edge: number;
   tag: PerMatchupTag;
@@ -131,8 +144,8 @@ function buildUnitMatchup(
     defRank: def.rank,
     offEpa: off.epa,
     defEpaAllowed: def.epa_allowed,
-    offSos: off.sos,
-    defSos: def.sos,
+    offSos: off.sos ?? null,
+    defSos: def.sos ?? null,
     edge,
     tag: tagForMatchup(off.rank, def.rank),
   };
@@ -270,8 +283,8 @@ const SOS_OPPONENT_LABEL: Record<FullUnitKey, string> = {
  *  marker, the expanded detail only calls out units where the schedule
  *  actually skews the rank, not all 8 per game. Explicitly a calibration
  *  hint on the existing raw rank, never framed as a corrected one. */
-export function sosSentence(team: string, unitKey: FullUnitKey, sos: UnitSos): string | null {
-  if (sos.classification === "neutral") return null;
+export function sosSentence(team: string, unitKey: FullUnitKey, sos: UnitSos | null): string | null {
+  if (!sos || sos.classification === "neutral") return null;
   const avgOrdinal = ordinal(Math.round(sos.avg_opponent_rank));
   const verdict = sos.classification === "tough"
     ? "rank earned, if anything understated"
