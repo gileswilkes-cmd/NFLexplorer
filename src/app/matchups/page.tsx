@@ -32,7 +32,7 @@ function Select({ label, value, onChange, children }: {
 
 // Legend for the rank pills inside every card's grid — shown once here
 // instead of repeating on each card (docs/MATCHUPS_VERDICT.md).
-function RankLegend() {
+function RankLegend({ showSos }: { showSos: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
       <span className="inline-flex items-center gap-1">
@@ -44,10 +44,12 @@ function RankLegend() {
         bottom 8
       </span>
       <span>left number = offense rank</span>
-      <span>
-        <sup className="text-[9px] font-bold opacity-70">T</sup>/
-        <sup className="text-[9px] font-bold opacity-70">S</sup> = tough/soft 2025 schedule (calibration hint, not a corrected rank)
-      </span>
+      {showSos && (
+        <span>
+          <sup className="text-[9px] font-bold opacity-70">T</sup>/
+          <sup className="text-[9px] font-bold opacity-70">S</sup> = tough/soft 2025 schedule (calibration hint, not a corrected rank)
+        </span>
+      )}
     </div>
   );
 }
@@ -106,12 +108,14 @@ function weekDateRange(games: { date: string }[]): string {
   return first === last ? first : `${first} – ${last}`;
 }
 
-// ⚠️ Mandatory (MATCHUPS_SPEC.md): pure 2025 ratings, no offseason
-// adjustment — visible on every view, not just once the data loads.
+// ⚠️ Mandatory (MATCHUPS_SPEC.md): say plainly what the ratings are built
+// from — visible on every view, not just once the data loads. Describes the
+// blended file (season_basis "2025+2026", build_matchups.py).
 function HonestyCaption() {
   return (
     <p className="rounded-lg border border-hairline bg-surface px-4 py-2.5 text-xs text-ink-secondary">
-      Based on 2025 unit performance — offseason changes (personnel, coaching, scheme) are not reflected.
+      Ratings blend each unit&apos;s 2025 performance with its 2026 results so far, leaning more on 2026 as games are played.
+      Strength of schedule is not shown for now.
     </p>
   );
 }
@@ -220,7 +224,7 @@ function MatchupsInner() {
       </div>
 
       <HonestyCaption />
-      <RankLegend />
+      <RankLegend showSos={!ratingsDoc?.blend} />
       {/* Baked pull time, not render time (docs/MATCHUPS_INJURIES.md) — a
           stale team_players.json must visibly say its own age rather than
           silently looking current. Supplementary like the rest of the

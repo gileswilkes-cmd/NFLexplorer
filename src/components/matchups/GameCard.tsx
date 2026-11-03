@@ -282,7 +282,7 @@ export default function GameCard({ gm, meta, oddsDoc, teamPlayersDoc, week }: {
       )}
       {expanded && (
         <div className="mt-3 border-t border-hairline pt-3 text-xs text-ink-secondary">
-          <p className="mb-1.5 font-medium text-ink-muted">2025 EPA/play (raw)</p>
+          <p className="mb-1.5 font-medium text-ink-muted">EPA/play (2025 + 2026-to-date blend)</p>
           <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
             {matchups.map((m) => (
               <li key={`${m.offTeam}-${m.defTeam}-${m.kind}`} className="tabular">
