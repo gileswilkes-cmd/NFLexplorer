@@ -57,11 +57,29 @@ POINTS_CAL = {"hfa": 1.73, "a_pass": 19.7, "a_run": 14.6, "sigma": 13.24}
 
 N_SIMS = 10_000
 
-# Angle weights for a game's priority and for ranking its angles (Gate 0).
-WEIGHTS = {"stakes": 0.35, "qb": 0.25, "form": 0.15, "divergence": 0.15, "matchup": 0.10}
+# Angle weights for a game's priority and for ranking its angles (Gate 1).
+WEIGHTS = {"stakes": 0.45, "qb": 0.25, "form": 0.10, "divergence": 0.10, "matchup": 0.10}
 ANGLE_ORDER = ("stakes", "qb", "form", "matchup", "divergence")  # tie-break order
+# Lead tier: the top LEAD_COUNT by priority among games whose stakes angle
+# scores at least LEAD_STAKES_MIN — a game with little riding on it never leads.
 LEAD_COUNT = 3
+LEAD_STAKES_MIN = 40
 STANDARD_COUNT = 5
+
+# How this model and the closing spread usually differ, measured on the same
+# 2,639 games as POINTS_CAL (estimate_points_calibration.py prints these). In
+# 53% of games both pick the same winner and the model's margin is the smaller
+# one, so "the model has it closer" is the normal state, not a story: only the
+# part of a gap beyond `closer_p80` counts. When they picked different winners
+# (17% of games) the model's pick won 40% of the time, and siding with the
+# model against the spread covered about half the time at every size of gap.
+DIVERGENCE_BASELINE = {"games": 2639, "different_winner_rate": 0.167, "model_closer_rate": 0.535,
+                       "closer_median": 2.0, "closer_p80": 3.9, "model_pick_wins_when_different": 0.404}
+# The model rates units on season-long play and cannot see a quarterback change,
+# so when a projected starter is not his team's main starter of the season the
+# gap is the model's blind spot: the angle is capped at this score.
+QB_BLIND_CAP = 25
+QB_CHANGED_SITUATIONS = ("change", "first_start", "backup_continuing")
 
 # Form: last-N games against the games before them, flagged only when the gap
 # is at least FORM_Z standard errors (per-play EPA variance). At 2.0, about 6
@@ -734,8 +752,15 @@ def build_team_qb(team: str, week: int, depth: dict, avail: Availability, starts
     else:
         situation = "backup_continuing"    # same man as last game, but not the season's main starter
 
+    # A main starter back on top of the depth chart after missing the last game, with no
+    # report yet for this week, is an expectation, not a confirmed start.
+    expectation = None
+    if situation == "returning" and proj_status and proj_status["state"] == "no_report_yet":
+        expectation = "expected back — no report yet"
+
     return {
         "projected": {
+            "expectation": expectation,
             "gsis_id": proj_id, "name": proj_name, "depth_rank": proj_rank,
             "starts_2026": start_counts.get(proj_id, 0) if proj_id else None,
             "line_2026": stat_line(lines.get(proj_id)) if proj_id else None,
@@ -933,7 +958,14 @@ def qb_angle(g, qbs: dict[str, dict], keys: dict[str, list[dict]], dead: set[str
                                 f"{last['name']} started week {last['week']}."
                                 + (f" Usual starter {prim['name']}: {prim['status_text']}." if prim and prim['gsis_id'] not in (p['gsis_id'], last['gsis_id']) else "")))
         elif sit == "returning":
-            notes.append((base, f"{t}: {name} ({starts} starts) is back on top of the depth chart; {last['name']} started week {last['week']}."))
+            lr = st.get("last_report")
+            why = f" (week {lr['week']} report: {lr['report_status'] or 'no game designation'}{', ' + str(lr['injury']).lower() if lr['injury'] else ''})" if lr else ""
+            if p["expectation"]:
+                notes.append((base, f"{t}: {name} ({starts} starts) expected back — no week {g.week} report yet. He is back on top of the "
+                                    f"depth chart after missing week {last['week']}{why}; {last['name']} started that game."))
+            else:
+                notes.append((base, f"{t}: {name} ({starts} starts) is back on top of the depth chart ({p['status_text']}); "
+                                    f"{last['name']} started week {last['week']}."))
         elif sit == "backup_continuing":
             # old news after a few starts
             base = base if starts <= 2 else 30
@@ -947,7 +979,7 @@ def qb_angle(g, qbs: dict[str, dict], keys: dict[str, list[dict]], dead: set[str
             notes.append(({"Doubtful": 75, "Questionable": 55}[rs], f"{t}: {name} is {rs} ({p['status_text']})."))
         elif st.get("state") == "listed" and st.get("practice_status") and "Did Not" in st["practice_status"]:
             notes.append((45, f"{t}: {name} did not practise ({p['status_text']})."))
-        elif st.get("state") == "no_report_yet" and st.get("last_report") and st["last_report"]["report_status"] in ("Out", "Doubtful", "Questionable"):
+        elif sit != "returning" and st.get("state") == "no_report_yet" and st.get("last_report") and st["last_report"]["report_status"] in ("Out", "Doubtful", "Questionable"):
             lr = st["last_report"]
             notes.append((50, f"{t}: {name} was {lr['report_status']} on the week {lr['week']} report; no week {g.week} report yet."))
         for c in q["conflicts"]:
@@ -1042,33 +1074,55 @@ def matchup_angle(g, ratings: dict, league_means: dict[str, float]) -> dict:
     return angle("matchup", abs(top["edge_epa"]) / 0.25 * 100, headline, detail, {"units": rows, "top": top})
 
 
-def divergence_angle(g, nets: dict, odds: dict | None, qb_active: bool) -> dict:
+def divergence_angle(g, nets: dict, odds: dict | None, qb_changed: list[tuple[str, str]]) -> dict:
+    """Model margin v market spread, in points. Scored on (1) the two picking
+    different winners and (2) a gap beyond how they usually differ
+    (DIVERGENCE_BASELINE); capped when a quarterback change explains it."""
     a, h = g.away_team, g.home_team
     m = model_margin(nets, h, a)
     model_fav = h if m > 0 else a
     data = {"model_margin_home": r1(m), "model_favourite": model_fav, "model_by": half(abs(m)),
             "model_home_win_prob": round(win_prob(m), 3), "market_spread_home": None, "market_favourite": None,
-            "market_by": None, "market_total": None, "gap_pts": None, "disagree_on_winner": None}
-    model_txt = f"Model: {model_fav} by {fmt_pts(m)}"
+            "market_by": None, "market_total": None, "gap_pts": None, "disagree_on_winner": None,
+            "kind": "no_line", "beyond_usual_pts": None, "capped_for_qb": [], "baseline": DIVERGENCE_BASELINE}
+    model_txt = "Model: pick 'em" if half(abs(m)) == 0 else f"Model: {model_fav} by {fmt_pts(m)}"
     if not odds:
         return angle("divergence", 0, f"{model_txt}. No market line posted.", [], data)
     spread_home = 0.0 if odds["favorite"] is None else (odds["spread"] if odds["favorite"] == h else -odds["spread"])
     gap = m - spread_home
-    disagree = odds["favorite"] is not None and (m > 0) != (spread_home > 0) and abs(m) >= 0.5
-    data.update({"market_spread_home": spread_home, "market_favourite": odds["favorite"], "market_by": odds["spread"],
-                 "market_total": odds["total"], "gap_pts": r1(gap), "disagree_on_winner": disagree})
     market_txt = f"market: {odds['favorite']} by {odds['spread']:g}" if odds["favorite"] else "market: pick 'em"
-    if disagree:
-        tail = f"they disagree on the winner ({fmt_pts(gap)} pts apart)"
-    elif abs(gap) < 1:
-        tail = "no real difference"
-    else:
-        side = h if gap > 0 else a
-        tail = f"the model is {fmt_pts(gap)} pts more favourable to {side}"
+    # a model margin under half a point is a pick 'em, not a pick against the market
+    disagree = odds["favorite"] is not None and abs(m) >= 0.5 and (m > 0) != (spread_home > 0)
     detail = []
-    if qb_active:
-        detail.append("The model rates team units on season-long play; it does not know who is at quarterback this week.")
-    return angle("divergence", abs(gap) / 10 * 100 + (15 if disagree else 0), f"{model_txt}; {market_txt} — {tail}.", detail, data)
+    if disagree:
+        kind, beyond = "different_winner", abs(gap)
+        score = 40 + 7.5 * abs(gap)
+        tail = f"they pick different winners ({fmt_pts(gap)} pts apart)"
+        detail.append(f"In 2016-2025 the two picked different winners in {DIVERGENCE_BASELINE['different_winner_rate']:.0%} of games; "
+                      f"the model's pick won {DIVERGENCE_BASELINE['model_pick_wins_when_different']:.0%} of those.")
+    elif abs(m) < abs(spread_home):
+        kind = "model_closer"
+        beyond = max(0.0, abs(gap) - DIVERGENCE_BASELINE["closer_p80"])
+        score = beyond / 6 * 60
+        if beyond > 0:
+            tail = (f"the model has it {fmt_pts(gap)} pts closer, more than its usual gap "
+                    f"(it is within {DIVERGENCE_BASELINE['closer_p80']:g} four times in five)")
+        else:
+            tail = "the model has it closer, as it does in over half of all games — nothing unusual"
+    else:
+        kind, beyond = "model_bigger", abs(gap)
+        score = abs(gap) / 8 * 80
+        tail = "no real difference" if abs(gap) < 1 else f"unusually, the model makes {model_fav} the bigger favourite, by {fmt_pts(gap)} pts"
+    if qb_changed:
+        if score > QB_BLIND_CAP:
+            score = QB_BLIND_CAP
+        who = " and ".join(f"{t} ({name})" for t, name in qb_changed)
+        detail.insert(0, f"Read this gap as the model's blind spot, not a call: {who} "
+                         f"{'is' if len(qb_changed) == 1 else 'are'} not the season's main starter, and the model cannot see quarterback changes.")
+    data.update({"market_spread_home": spread_home, "market_favourite": odds["favorite"], "market_by": odds["spread"],
+                 "market_total": odds["total"], "gap_pts": r1(gap), "disagree_on_winner": disagree, "kind": kind,
+                 "beyond_usual_pts": r1(beyond), "capped_for_qb": [t for t, _ in qb_changed]})
+    return angle("divergence", score, f"{model_txt}; {market_txt} — {tail}.", detail, data)
 
 
 # ---------------------------------------------------------------------------
@@ -1211,7 +1265,8 @@ def build() -> dict:
             ang_q,
             form_angle(g, lg, form, dead_teams),
             matchup_angle(g, ratings, league_means),
-            divergence_angle(g, nets, odds_by_id.get(g.game_id), ang_q["score"] >= 40),
+            divergence_angle(g, nets, odds_by_id.get(g.game_id),
+                             [(t, qbs[t]["projected"]["name"]) for t in (a, h) if qbs[t]["situation"] in QB_CHANGED_SITUATIONS]),
         ]
         angles.sort(key=lambda x: (-x["weighted"], ANGLE_ORDER.index(x["type"])))
         priority = round(sum(x["weighted"] for x in angles), 1)
@@ -1233,10 +1288,21 @@ def build() -> dict:
             "headline": headline, "subline": subline, "angles": angles,
         })
 
-    ranked = sorted(games, key=lambda x: -x["priority"])
+    by_priority = sorted(games, key=lambda x: -x["priority"])
+
+    def stakes_score(gm: dict) -> int:
+        return next(x["score"] for x in gm["angles"] if x["type"] == "stakes")
+
+    leads = [gm for gm in by_priority if not gm["nothing_on_it"] and stakes_score(gm) >= LEAD_STAKES_MIN][:LEAD_COUNT]
+    others = [gm for gm in by_priority if gm not in leads]
+    standards = [gm for gm in others if not gm["nothing_on_it"]][:STANDARD_COUNT]
+    for gm in games:
+        gm["tier"] = "lead" if gm in leads else "standard" if gm in standards else "brief"
+    # display order: tier first, priority within the tier
+    tier_pos = {"lead": 0, "standard": 1, "brief": 2}
+    ranked = sorted(games, key=lambda x: (tier_pos[x["tier"]], -x["priority"]))
     for i, gm in enumerate(ranked):
         gm["priority_rank"] = i + 1
-        gm["tier"] = "brief" if gm["nothing_on_it"] else "lead" if i < LEAD_COUNT else "standard" if i < LEAD_COUNT + STANDARD_COUNT else "brief"
 
     def best(kind: str):
         cands = [(next(x for x in gm["angles"] if x["type"] == kind), gm) for gm in ranked]
@@ -1283,7 +1349,10 @@ def build() -> dict:
             "provable_status": "Clinched/eliminated only where it holds without tiebreakers; official scenarios are not computed.",
             "form": {"window": FORM_WINDOW, "min_prior_games": FORM_MIN_PRIOR_GAMES, "flag_z": FORM_Z,
                      "note": "Not opponent-adjusted. About 6 of 128 units would flag by chance in a given week."},
-            "weights": WEIGHTS, "tiers": {"lead": LEAD_COUNT, "standard": STANDARD_COUNT},
+            "weights": WEIGHTS, "tiers": {"lead": LEAD_COUNT, "lead_stakes_min": LEAD_STAKES_MIN, "standard": STANDARD_COUNT},
+            "divergence": {"baseline": DIVERGENCE_BASELINE, "qb_blind_cap": QB_BLIND_CAP,
+                           "note": "Scored on different winners and on a gap beyond the usual; capped when a projected "
+                                   "starter is not the season's main starter."},
             "out_of_race_factor": OUT_OF_RACE_FACTOR,
         },
         "slate": {"lines": slate_lines, "playoff_picture": picture},

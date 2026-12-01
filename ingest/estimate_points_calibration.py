@@ -121,7 +121,27 @@ def main() -> None:
     print(f"  winner picked  model {(np.sign(pred[sp])[decided] == won[decided]).mean():.3f}   market {(np.sign(df.spread.values[sp])[decided] == won[decided]).mean():.3f}")
     print(f"  corr(model margin, spread) = {np.corrcoef(pred[sp], df.spread.values[sp])[0, 1]:.3f}")
     print(f"  sd of model margin {pred.std():.2f}   sd of spread {df.spread.values[sp].std():.2f}")
-    print(f"\nPOINTS_CAL = {{'hfa': {beta[0]:.2f}, 'a_pass': {beta[1]:.1f}, 'a_run': {beta[2]:.1f}, 'sigma': {sigma:.2f}}}")
+    # How model and market usually differ — the baseline the divergence angle
+    # is scored against (build_stories.py DIVERGENCE_BASELINE). "Closer" = both
+    # pick the same side and the model's margin is the smaller one.
+    m, s = pred[sp], df.spread.values[sp]
+    same = np.sign(m) == np.sign(s)
+    closer = same & (np.abs(m) < np.abs(s))
+    comp = (np.abs(s) - np.abs(m))[closer]
+    print("model v closing spread, how they usually differ:")
+    print(f"  different winner {(~same).mean():.3f}   same winner, model closer to pick 'em {closer.mean():.3f}   "
+          f"same winner, model bigger {(same & ~closer).mean():.3f}")
+    print(f"  when the model is closer: median gap {np.median(comp):.2f}, 80th pct {np.percentile(comp, 80):.2f}, 90th pct {np.percentile(comp, 90):.2f}")
+    print(f"  sd of (model - spread) {np.std(m - s):.2f}")
+    # does siding with the model against the spread pay, by size of gap?
+    cover = df.margin.values[sp] - s
+    for lo, hi in ((0, 2), (2, 4), (4, 6), (6, 99)):
+        k = (np.abs(m - s) >= lo) & (np.abs(m - s) < hi) & (cover != 0)
+        print(f"  gap {lo}-{hi}: n={k.sum()}  model side covers {((np.sign(m - s) == np.sign(cover))[k]).mean():.3f}")
+    kd = (~same) & (won != 0)
+    print(f"  different winner: n={kd.sum()}  model's pick wins {((np.sign(m) == won)[kd]).mean():.3f}")
+
+    print(f"\nPOINTS_CAL ={{'hfa': {beta[0]:.2f}, 'a_pass': {beta[1]:.1f}, 'a_run': {beta[2]:.1f}, 'sigma': {sigma:.2f}}}")
 
 
 if __name__ == "__main__":
