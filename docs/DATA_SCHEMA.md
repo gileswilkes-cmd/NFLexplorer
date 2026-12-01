@@ -784,6 +784,15 @@ are simply absent). `week_2.json` onward is `schema_version: 2` and always
 carries both. A look-back reader tells the two apart by this field, not by
 probing for key presence.
 
+**`ratings_basis` (per captured game, from week 13 of 2026).** Each game
+captured from then on carries `"ratings_basis"`: which `unit_ratings.json` its
+forecast was computed from — `"2025"` (pure prior season) or
+`"blend-2025-2026"` (the in-season blend). It is stamped per game, not per
+file, because games freeze individually. Games frozen before the stamp existed
+(all of weeks 1-12) have no such key; they were all computed from the pure-2025
+ratings, so **absent means `"2025"`**. This is what lets the track record be
+split into a 2025-model record and a blended-model record.
+
 ```jsonc
 // predictions/week_2.json
 {

@@ -6,7 +6,7 @@
 //
 // Does, in order:
 //   1. git pull
-//   2. re-pull import_schedules(2026) -> schedule_2026.json (scores fill in
+//   2. re-pull the 2026 schedule (nflverse GitHub mirror) -> schedule_2026.json (scores fill in
 //      for played games)
 //   3. re-pull the-odds-api -> odds_2026.json
 //   4. re-pull import_depth_charts(2026) + import_injuries(2026) -> rebuild
@@ -234,7 +234,20 @@ interface PredictionGame {
   model?: PredictionModel;
   market?: PredictionMarket | null;
   divergence?: PredictionDivergence;
+  /** Which ratings file this game's forecast was computed from, stamped at
+   *  capture: "2025" (pure prior season) or "blend-2025-2026". Absent on
+   *  every game frozen before the stamp existed (weeks 1-12 of 2026) — those
+   *  are all the pure-2025 model, so a reader treats absent as "2025". Lets
+   *  the track record be split by model without guessing from dates. */
+  ratings_basis?: string;
   captured: boolean;
+}
+
+/** unit_ratings.json's season_basis as the snapshot stamp: 2025 -> "2025",
+ *  "2025+2026" -> "blend-2025-2026". */
+export function ratingsBasisStamp(ratingsDoc: UnitRatingsDoc): string {
+  const b = ratingsDoc.season_basis;
+  return typeof b === "number" ? String(b) : `blend-${b.split("+").join("-")}`;
 }
 
 interface PredictionSlateSuperlative {
@@ -306,6 +319,7 @@ export function buildPredictionSnapshot(
 ): { doc: PredictionDoc; summary: string[] } {
   const games = scheduleDoc.weeks[week] ?? [];
   const summary: string[] = [];
+  const ratingsBasis = ratingsBasisStamp(ratingsDoc);
 
   // Computed once for the whole slate — divergence (unlike model/market
   // above) is inherently a slate-relative quantity (z-scored against every
@@ -357,6 +371,7 @@ export function buildPredictionSnapshot(
       model: { favourite: forecast.favourite, lean: forecast.lean, margin_est: forecast.marginEst, tags, verdict },
       market,
       divergence: toPredictionDivergence(divergence),
+      ratings_basis: ratingsBasis,
       captured: true,
     };
   });

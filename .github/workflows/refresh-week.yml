@@ -1,6 +1,6 @@
 name: Weekly data refresh
 
-# Runs `npm run refresh:week` twice a week and pushes regenerated
+# Runs `npm run refresh:week` three times a week (Tue, Fri, Sat) and pushes regenerated
 # public/data/** straight to main (Vercel auto-deploys on push).
 #
 # --- BST/GMT handling (read before touching the cron lines) -----------------
@@ -8,7 +8,7 @@ name: Weekly data refresh
 # Europe/London is 07:00 UTC in BST (late Mar - late Oct) and 08:00 UTC in
 # GMT (late Oct - late Mar), so a single cron entry would silently fire an
 # hour off for half the year. Fix used here: schedule BOTH possible UTC times
-# for each target weekday (4 cron entries total, 2 per day). There is no
+# for each target weekday (6 cron entries total, 2 per day). There is no
 # runtime gate deciding which one is "correct" for today's DST state — both
 # just run `refresh:week` unconditionally, and the no-op commit guard at the
 # bottom (`git diff --cached --quiet`) makes the redundant second run of the
@@ -29,7 +29,7 @@ name: Weekly data refresh
 # reporting a green "Success", which is invisible unless someone inspects
 # run duration or per-step conclusions. That happened in practice: one
 # scheduled run completed in 9 seconds having done nothing. Removing the
-# gate trades "runs at exactly 08:00" for "definitely runs, twice a week,
+# gate trades "runs at exactly 08:00" for "definitely runs, three times a week,
 # whenever GitHub gets to it" — a better trade given the no-op guard already
 # makes over-running harmless. The cron minute is also offset off :00 (see
 # below) to reduce the chance of the delay in the first place.
@@ -41,6 +41,16 @@ on:
     # Friday ~08:00 Europe/London (BST + GMT variants; no gate, see above)
     - cron: "17 7 * * 5"  # BST (UTC+1)
     - cron: "17 8 * * 5"  # GMT (UTC+0)
+    # Saturday ~08:00 Europe/London. Exists for the injury report: clubs post
+    # their final game-status designations for Sunday's games on Friday
+    # afternoon US time (~21:00 UTC), which is after the Friday run, so
+    # without this the page would go into the weekend on Thursday's practice
+    # report. In practice these scheduled runs start HOURS late (observed
+    # Oct-Nov 2026: around 17:00 UTC for an 08:17 cron). That is tolerated —
+    # nothing here depends on the exact hour, and even a late Saturday run
+    # lands before Sunday's first kickoff.
+    - cron: "17 7 * * 6"  # BST (UTC+1)
+    - cron: "17 8 * * 6"  # GMT (UTC+0)
   workflow_dispatch: {} # manual test-run trigger, see repo docs for how to fire it
 
 # Never let two runs race each other's commit/push (the same-day BST/GMT

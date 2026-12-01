@@ -23,11 +23,10 @@ import json
 import sys
 from pathlib import Path
 
-import nfl_data_py as nfl
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build import DATA_DIR, REPO_ROOT, SCHEMA_VERSION, fetch_schedules, write_json  # noqa: E402
+from build import DATA_DIR, REPO_ROOT, SCHEMA_VERSION, fetch_schedules, import_schedules, write_json  # noqa: E402
 
 RATINGS_BASIS_SEASON = 2025   # the prior-season baseline
 CURRENT_SEASON = 2026         # the season being blended in
@@ -244,8 +243,10 @@ def build_sos(franchises: list[str], unit_ranks: dict[str, dict[str, int]]) -> d
 
 
 def build_schedule() -> dict:
-    """import_schedules(2026) -> weeks keyed by REG-season week number."""
-    df = nfl.import_schedules([SCHEDULE_SEASON])
+    """import_schedules(2026) -> weeks keyed by REG-season week number.
+    Uses build.import_schedules (the nflverse GitHub mirror), not
+    nfl_data_py's, whose source URL is dead."""
+    df = import_schedules([SCHEDULE_SEASON])
     df = df[df["game_type"] == "REG"]
     if df.empty:
         raise SystemExit(

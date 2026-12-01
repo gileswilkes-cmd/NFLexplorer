@@ -157,14 +157,49 @@ def percentile_from_grid(value: float, p: list[float], stat_key: str) -> float:
 # --- source pulls (parquet-cached in ingest/.cache) --------------------------
 
 
-def _cached(name: str, loader) -> pd.DataFrame:
+# The in-progress season. Its source files change every week, so a parquet
+# cached by an earlier run is stale by definition: each process re-pulls a
+# live-season file once (then reuses it within the run). Completed seasons are
+# cached indefinitely. CI has no ingest/.cache, so this only matters locally —
+# where a weeks-old pbp_2026.parquet would otherwise silently rebuild the 2026
+# leaderboards (and the blended unit ratings) from September's games.
+LIVE_SEASON = 2026
+_REFRESHED_THIS_RUN: set[str] = set()
+
+
+def _cached(name: str, loader, live: bool = False) -> pd.DataFrame:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     path = CACHE_DIR / f"{name}.parquet"
-    if path.exists():
+    if path.exists() and not (live and name not in _REFRESHED_THIS_RUN):
         return pd.read_parquet(path)
     df = loader()
     df.to_parquet(path, index=False)
+    _REFRESHED_THIS_RUN.add(name)
     return df
+
+
+# nfl_data_py.import_schedules reads http://www.habitatring.com/games.csv,
+# which started returning 404 in late November 2026 and took the weekly
+# refresh down with it. nflverse publishes the same file (same columns) on
+# GitHub; read it from there, first URL that answers.
+SCHEDULE_URLS = (
+    "https://github.com/nflverse/nfldata/raw/master/data/games.csv",
+    "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv",
+)
+
+
+def import_schedules(years: list[int]) -> pd.DataFrame:
+    """Drop-in for nfl_data_py.import_schedules (all game types, the given seasons)."""
+    last_err: Exception | None = None
+    for url in SCHEDULE_URLS:
+        try:
+            scheds = pd.read_csv(url)
+        except Exception as e:  # noqa: BLE001 — any fetch/parse failure: try the next mirror
+            print(f"  !! schedule source failed ({url}): {e!r}")
+            last_err = e
+            continue
+        return scheds[scheds["season"].isin(years)]
+    raise SystemExit(f"no schedule source reachable: {last_err!r}")
 
 
 # nflverse froze the legacy player_stats release after 2024; later seasons ship
@@ -196,39 +231,38 @@ def fetch_weekly(year: int) -> pd.DataFrame:
             df["sack_yards"] = df["sack_yards"].abs()
             return df
 
-    return _cached(f"weekly_{year}", load)
+    return _cached(f"weekly_{year}", load, live=year >= LIVE_SEASON)
 
 
 def fetch_rosters(year: int) -> pd.DataFrame:
     import nfl_data_py as ndp
-    return _cached(f"rosters_{year}", lambda: ndp.import_seasonal_rosters([year]))
+    return _cached(f"rosters_{year}", lambda: ndp.import_seasonal_rosters([year]), live=year >= LIVE_SEASON)
 
 
 def fetch_snaps(year: int) -> pd.DataFrame:
     import nfl_data_py as ndp
-    return _cached(f"snaps_{year}", lambda: ndp.import_snap_counts([year]))
+    return _cached(f"snaps_{year}", lambda: ndp.import_snap_counts([year]), live=year >= LIVE_SEASON)
 
 
 def fetch_schedules(year: int) -> pd.DataFrame:
-    import nfl_data_py as ndp
-    return _cached(f"schedules_{year}", lambda: ndp.import_schedules([year]))
+    return _cached(f"schedules_{year}", lambda: import_schedules([year]), live=year >= LIVE_SEASON)
 
 
 def fetch_pbp(year: int) -> pd.DataFrame:
     import nfl_data_py as ndp
-    return _cached(f"pbp_{year}", lambda: ndp.import_pbp_data([year], cache=False))
+    return _cached(f"pbp_{year}", lambda: ndp.import_pbp_data([year], cache=False), live=year >= LIVE_SEASON)
 
 
 def fetch_ngs(stat_type: str, year: int) -> pd.DataFrame:
     import nfl_data_py as ndp
     if year < FIRST_NGS_SEASON:
         return pd.DataFrame()
-    return _cached(f"ngs_{stat_type}_{year}", lambda: ndp.import_ngs_data(stat_type, [year]))
+    return _cached(f"ngs_{stat_type}_{year}", lambda: ndp.import_ngs_data(stat_type, [year]), live=year >= LIVE_SEASON)
 
 
 def fetch_players() -> pd.DataFrame:
     import nfl_data_py as ndp
-    return _cached("players_master", ndp.import_players)
+    return _cached("players_master", ndp.import_players, live=True)  # new players appear in-season
 
 
 # --- per-season aggregation --------------------------------------------------
