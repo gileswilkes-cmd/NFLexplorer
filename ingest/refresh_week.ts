@@ -22,6 +22,10 @@
 //      rebuild already used — see build_team_leaderboards_2026() /
 //      build_player_leaderboards_2026() in ingest/build.py. Never touches
 //      career.json, records.json, or any 2015-2025 season file.
+//   5b. run ingest/build_stories.py -> public/data/matchups/stories_2026.json:
+//      per game, the five ranked story angles (stakes, quarterback/injuries,
+//      form, matchup, model vs market) with the standings, playoff simulation
+//      and freshness stamps behind them. Reads everything steps 2-5 wrote.
 //   6. write/refresh public/data/predictions/week_{N}.json for the current
 //      "upcoming" week (defaultWeek(), the same rule /matchups itself uses)
 //   7. print a summary of what changed and stop — nothing is committed here.
@@ -70,7 +74,11 @@ const SCHEMA_VERSION = 1; // meta.json — shape unchanged, stays at 1
 // means; a look-back reader needs to tell a pre-divergence snapshot (no
 // `divergence` key, nothing to grade) from a divergence-era one by version,
 // not by probing for key presence.
-const PREDICTIONS_SCHEMA_VERSION = 2;
+// 3: each game captured from now on also freezes its `stories` entry
+// (ingest/build_stories.py), and the file carries `stories_method`. Fields
+// that existed at 2 are unchanged, so grading of model/market/divergence is
+// continuous across the bump.
+const PREDICTIONS_SCHEMA_VERSION = 3;
 const SEASON = 2026;
 
 const SCHEDULE_PATH = path.join(REPO_ROOT, "public/data/matchups/schedule_2026.json");
@@ -79,6 +87,7 @@ const RATINGS_PATH = path.join(REPO_ROOT, "public/data/matchups/unit_ratings.jso
 const PREDICTIONS_DIR = path.join(REPO_ROOT, "public/data/predictions");
 const PREDICTIONS_META_PATH = path.join(PREDICTIONS_DIR, "meta.json");
 const LEADERBOARDS_2026_PATH = path.join(REPO_ROOT, "public/data/leaderboards/season/2026.json");
+const STORIES_PATH = path.join(REPO_ROOT, "public/data/matchups/stories_2026.json");
 
 function run(cmd: string, args: string[], label: string): void {
   console.log(`\n> ${label}`);
@@ -240,7 +249,44 @@ interface PredictionGame {
    *  are all the pure-2025 model, so a reader treats absent as "2025". Lets
    *  the track record be split by model without guessing from dates. */
   ratings_basis?: string;
+  /** The game's story entry from stories_2026.json as it stood at capture
+   *  (schema 3+): ranked angles with their supporting numbers, plus when it
+   *  was generated and how fresh each input was. Frozen with the rest of the
+   *  game at kickoff so a later look-back can grade the story calls (playoff
+   *  swing, projected quarterback, form flags, points gap) against what
+   *  happened. null when the stories build had no entry for this game; absent
+   *  on games frozen before schema 3. */
+  stories?: FrozenStory | null;
   captured: boolean;
+}
+
+/** Only the parts of stories_2026.json this script touches; the angle
+ *  payloads are passed through untouched (build_stories.py owns their shape,
+ *  documented in docs/DATA_SCHEMA.md). */
+export interface StoriesDoc {
+  schema_version: number;
+  week: number;
+  generated_at: string;
+  freshness: unknown;
+  method: unknown;
+  games: (StoryGame & { game_id: string })[];
+}
+
+interface StoryGame {
+  priority: number;
+  priority_rank: number;
+  tier: string;
+  nothing_on_it: boolean;
+  headline: string;
+  subline: string | null;
+  kickoff: unknown;
+  rest_days: unknown;
+  angles: unknown[];
+}
+
+interface FrozenStory extends StoryGame {
+  generated_at: string;
+  freshness: unknown;
 }
 
 /** unit_ratings.json's season_basis as the snapshot stamp: 2025 -> "2025",
@@ -279,6 +325,9 @@ interface PredictionDoc {
   captured_at: string;
   games: PredictionGame[];
   slate_strip?: PredictionSlateStrip;
+  /** stories_2026.json's `method` block (calibration, simulation settings,
+   *  weights) as of the last run that still had an unplayed game (schema 3+). */
+  stories_method?: unknown;
 }
 
 function toPredictionDivergence(d: GameWithDivergence["divergence"]): PredictionDivergence {
@@ -315,8 +364,13 @@ export function buildPredictionSnapshot(
   scheduleDoc: ScheduleDoc,
   ratingsDoc: UnitRatingsDoc,
   oddsDoc: OddsDoc | null,
-  existing: PredictionDoc | null
+  existing: PredictionDoc | null,
+  storiesDoc: StoriesDoc | null = null
 ): { doc: PredictionDoc; summary: string[] } {
+  if (storiesDoc && String(storiesDoc.week) !== week) {
+    throw new Error(`stories_2026.json is for week ${storiesDoc.week}, snapshot is for week ${week}`);
+  }
+  const storyByGameId = new Map((storiesDoc?.games ?? []).map((s) => [s.game_id, s]));
   const games = scheduleDoc.weeks[week] ?? [];
   const summary: string[] = [];
   const ratingsBasis = ratingsBasisStamp(ratingsDoc);
@@ -356,11 +410,22 @@ export function buildPredictionSnapshot(
       ? { favourite: odds.favorite, spread: odds.spread, total: odds.total, book: oddsDoc!.book }
       : null;
 
+    const story = storyByGameId.get(g.game_id);
+    const frozenStory: FrozenStory | null = story && storiesDoc
+      ? {
+          generated_at: storiesDoc.generated_at, freshness: storiesDoc.freshness,
+          priority: story.priority, priority_rank: story.priority_rank, tier: story.tier,
+          nothing_on_it: story.nothing_on_it, headline: story.headline, subline: story.subline,
+          kickoff: story.kickoff, rest_days: story.rest_days, angles: story.angles,
+        }
+      : null;
+
     const verb = prior ? "refreshed" : "captured";
     const marketDesc = market ? (market.favourite ?? "pick'em") : "no line posted";
     summary.push(
       `  ${g.game_id}: ${verb} — model favours ${forecast.favourite ?? "neither (even)"}, market favours ${marketDesc}, ` +
-      `divergence tier=${divergence.tier}${divergence.divergenceZ !== null ? ` (z=${divergence.divergenceZ.toFixed(2)})` : ""}`
+      `divergence tier=${divergence.tier}${divergence.divergenceZ !== null ? ` (z=${divergence.divergenceZ.toFixed(2)})` : ""}` +
+      (frozenStory ? `, story #${frozenStory.priority_rank} [${frozenStory.tier}]` : ", NO STORY ENTRY")
     );
 
     return {
@@ -372,6 +437,7 @@ export function buildPredictionSnapshot(
       market,
       divergence: toPredictionDivergence(divergence),
       ratings_basis: ratingsBasis,
+      stories: frozenStory,
       captured: true,
     };
   });
@@ -398,6 +464,10 @@ export function buildPredictionSnapshot(
       captured_at: new Date().toISOString(),
       games: outGames,
       slate_strip: slateStrip,
+      // Same rule as the games: free to move while anything is unplayed.
+      stories_method: games.some((g) => g.away_score === null || g.home_score === null) && storiesDoc
+        ? storiesDoc.method
+        : existing?.stories_method,
     },
     summary,
   };
@@ -463,6 +533,16 @@ function main(): void {
     "refresh depth charts + injuries, rebuild spotlights (team_players.json)"
   );
 
+  // Last of the inputs: reads the schedule, ratings, odds and 2026 boards
+  // written above, plus its own play-by-play / depth-chart / injury pulls.
+  run(
+    pythonExe(),
+    [path.join(REPO_ROOT, "ingest", "build_stories.py")],
+    "build the per-game stories (standings, playoff simulation, form, quarterbacks, ranked angles)"
+  );
+  const storiesDoc = readJson<StoriesDoc>(STORIES_PATH);
+  if (!storiesDoc) throw new Error("stories_2026.json missing after build_stories.py ran");
+
   const ratingsDoc = readJson<UnitRatingsDoc>(RATINGS_PATH);
   if (!ratingsDoc) throw new Error("unit_ratings.json missing");
 
@@ -471,7 +551,7 @@ function main(): void {
   const existingPred = readJson<PredictionDoc>(predPath);
 
   const { doc: predDoc, summary: predSummary } = buildPredictionSnapshot(
-    week, scheduleAfter, ratingsDoc, oddsAfter, existingPred
+    week, scheduleAfter, ratingsDoc, oddsAfter, existingPred, storiesDoc
   );
   writeJson(predPath, predDoc);
   mergeWeeksCaptured(Number(week));

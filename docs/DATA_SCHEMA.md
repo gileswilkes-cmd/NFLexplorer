@@ -929,3 +929,111 @@ Rough budgets so the app stays fast: `players/index.json` ≲ 500 KB
 class outgrows its budget, split it (e.g. move game logs to
 `players/{id}/logs.json`) rather than trimming data — but that is a schema
 version bump.
+
+## `matchups/stories_2026.json` (Matchups product — per-game stories)
+
+Written by `ingest/build_stories.py`, the last input step of `npm run refresh:week`.
+One document for the upcoming week (`defaultWeek()`), rebuilt on every refresh.
+Every statement in it is derived from data the refresh already pulled; where a
+source has nothing the document carries an explicit state, never a guess.
+
+```jsonc
+{
+  "schema_version": 1,
+  "season": 2026, "week": 13,
+  "generated_at": "2026-12-01T17:38:51+00:00",
+  "freshness": {                              // how old each input is — shown on the page
+    "results":       { "through_week": 12, "last_game_date": "2026-11-30", "week_complete": true, "games_final": 179 },
+    "play_by_play":  { "through_week": 12, "games_in_latest_week": 16 },
+    "ratings":       { "basis": "2025+2026", "games_2026_range": [11, 12] },
+    "odds":          { "pulled_at": "…", "book": "draftkings", "games_lined": 14, "games": 14 },
+    "injury_report": { "week_wanted": 13, "latest_week_in_feed": 12, "teams_reporting_this_week": [],
+                       "state": "none_posted",        // "none_posted" | "partial" | "posted"
+                       "note": "The feed carries no timestamp; a report is identified by its week only." },
+    "depth_chart":   { "as_of": "2026-12-01T07:01:09Z" },
+    "roster_status": { "latest_week_stamp": 12 }
+  },
+  "method": {                                 // constants the numbers were made with
+    "points_calibration": { "hfa": 1.73, "a_pass": 19.7, "a_run": 14.6, "sigma": 13.24 },
+    "simulation": { "runs": 10000, "seed": 202613, "tiebreaks": "…", "blind_spots": "…" },
+    "provable_status": "…", "form": { "window": 4, "min_prior_games": 4, "flag_z": 2.0, "note": "…" },
+    "weights": { "stakes": 0.35, "qb": 0.25, "form": 0.15, "divergence": 0.15, "matchup": 0.10 },
+    "tiers": { "lead": 3, "standard": 5 }, "out_of_race_factor": 0.5
+  },
+  "slate": {
+    "lines": [ { "label": "Biggest stakes", "game_id": "…", "game": "HOU @ PIT", "text": "…" } ],
+    "playoff_picture": {                      // per conference, current order (approximate tiebreaks)
+      "AFC": [ { "team": "BUF", "position": 1, "in_playoff_position": true, "division_leader": true,
+                 "record": "10-1", "division": "AFC East",
+                 "playoff_pct": 99.9, "division_pct": 98.1, "seed1_pct": 71.0, "exp_wins": 13.8 } ]
+    }
+  },
+  "games": [                                  // story order (priority descending)
+    {
+      "game_id": "2026_13_CIN_CLE", "away": "CIN", "home": "CLE",
+      "kickoff": { "date": "2026-12-06", "weekday": "Sunday", "time_et": "13:00" },
+      "rest_days": { "CIN": 7, "CLE": 7 },
+      "priority": 61.9, "priority_rank": 2,
+      "tier": "lead",                         // "lead" | "standard" | "brief"
+      "nothing_on_it": false,                 // true = both teams eliminated or under 1%
+      "headline": "…", "subline": "…",        // the top two angles' headlines
+      "angles": [                             // all five, ranked by `weighted`
+        { "type": "stakes",                   // "stakes" | "qb" | "form" | "matchup" | "divergence"
+          "score": 77,                        // 0-100
+          "weighted": 26.8,                   // score x method.weights[type]
+          "headline": "…", "detail": ["…"],
+          "data": { /* the numbers the text was built from — see below */ } }
+      ]
+    }
+  ]
+}
+```
+
+`angles[].data` by type:
+
+- **stakes** — `teams.{code}`: `record`, `division`, `division_rank`, `games_back`,
+  `conference_seed_now`, `playoff_pct` / `division_pct` / `seed1_pct` (raw %, 1 dp),
+  `playoff_display` (rounded for the page: nearest 5, `<1%`, `>99%`, `<5%`, `>95%`,
+  or `"eliminated"`), `playoff_if_win` / `playoff_if_loss` (+ `_display`),
+  `division_if_win` / `division_if_loss`, `leverage_playoff` / `leverage_division` /
+  `leverage_seed1` (win minus loss, points of %), `sims_win` / `sims_loss` (how many of
+  the 10,000 runs each conditional rests on), `provable` (`div_clinched`, `div_elim`,
+  `po_clinched`, `po_elim` — true only when it holds without tiebreakers),
+  `this_week` (per outcome: `possible`, `with_win`, `with_loss`), `out_of_race`,
+  `games_remaining`, `remaining` (opponents, `avg_opp_rating_pts`, `difficulty_rank`,
+  1 = hardest), `division_record`, `conference_record`. Plus `both_out_of_race`,
+  `division_game`, `this_week_flags`.
+- **qb** — `qb.{code}`: `projected` (`gsis_id`, `name`, `depth_rank`, `starts_2026`,
+  `line_2026`, `epa_per_play_2026`, `status`, `status_text`, `basis`), `skipped_above`,
+  `depth_chart` (top 3), `season_primary`, `last_game` (starter per play-by-play: the
+  quarterback who took the team's first dropback), `starts_by_qb`, `situation`
+  (`settled` | `change` | `returning` | `first_start` | `backup_continuing` | `unknown`),
+  `conflicts` (each `kind`, `text`, and `settled_by`: `"play_by_play"` or `null` when the
+  sources simply disagree). `status.state` is one of `listed`, `not_listed`,
+  `no_report_yet`, `reserve`, `left_team` — **`no_report_yet` is not "healthy"**.
+  `key_players.{code}`: lead back and top two 2026 targets, each with `line_2026`
+  (2026 season to date) and the same `status` block.
+- **form** — `teams.{code}`: `last4`, `last4_points_diff`, `streak`, and per unit
+  `season` / `last` / `prior` (`epa`, `plays`, `games`), `delta`, `z`, `trend`
+  (`up` | `down` | `flat` | `n/a`; `up` always means *better*, so for a defence it is
+  fewer EPA allowed). `flagged` lists the units past the threshold.
+- **matchup** — `units` (the four offence-v-defence pairings: blended EPA, ranks, and
+  `edge_epa` against a league-average pairing), `top`.
+- **divergence** — `model_margin_home` (points), `model_favourite`, `model_by`,
+  `model_home_win_prob`, `market_spread_home`, `market_favourite`, `market_by`,
+  `market_total`, `gap_pts` (model minus market, home-oriented), `disagree_on_winner`.
+  This points margin is a separate, calibrated number; the rank-edge `model_net` and
+  the z-scores in `predictions/week_{N}.json` are unchanged and remain what the
+  divergence tiers are graded on.
+
+**`predictions/week_{N}.json` schema 3.** From schema 3 each captured game also carries
+`stories`: its entry from this file as it stood at capture (`priority`, `priority_rank`,
+`tier`, `nothing_on_it`, `headline`, `subline`, `kickoff`, `rest_days`, `angles`) plus the
+document's `generated_at` and `freshness`. It freezes at kickoff with the rest of the
+game. The file also carries `stories_method` (this file's `method`). All schema-2 fields
+are unchanged. `stories` is `null` if the build had no entry for the game and absent on
+games frozen before schema 3.
+
+**Parked follow-up — 2026 defensive player stats.** The 2026 boards cover QB/RB/WR/TE
+only, so the stories carry no defensive players. Building DL/LB/DB season-to-date boards
+(`build_player_leaderboards_2026`) would bring them back.
