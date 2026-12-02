@@ -13,7 +13,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Spec: `NFLEXPLORER_SPEC.md` (phases, decisions). Data contract: `docs/DATA_SCHEMA.md`.
 
 - **Start every session with `git pull`** — this repo is synced across machines via GitHub.
-- Data source is the free `nfl-data-py` (nflverse) only. **No API keys, no `.env.local`, no runtime secrets.**
+- Data is the free nflverse feeds (via `nfl-data-py` and the nflverse GitHub releases) plus The Odds API for spreads and totals. The only secret is `THE_ODDS_API_KEY`: `.env.local` locally (gitignored), a GitHub secret in CI, used at refresh time only. **No other API keys and no runtime secrets.**
 - The Next.js client only reads pre-built JSON from `public/data/` (committed). Never ship or fetch raw play-by-play in the browser; aggregate in `ingest/build.py`.
 - Any change to the JSON shapes must update `docs/DATA_SCHEMA.md` and, if breaking, bump `schema_version` in `ingest/build.py`.
 - All paths must be cross-platform (Vercel builds on Linux): `pathlib` in Python, no Windows-specific paths in `next.config.ts` or scripts.

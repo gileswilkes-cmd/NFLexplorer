@@ -66,6 +66,7 @@ import {
   type UnitRatingsDoc,
 } from "@/lib/matchups";
 import { oddsForGame, type OddsDoc } from "@/lib/odds";
+import { gradeSnapshots, type SnapshotLite, type TrackRecordDoc } from "@/lib/trackRecord";
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const SCHEMA_VERSION = 1; // meta.json — shape unchanged, stays at 1
@@ -88,6 +89,7 @@ const PREDICTIONS_DIR = path.join(REPO_ROOT, "public/data/predictions");
 const PREDICTIONS_META_PATH = path.join(PREDICTIONS_DIR, "meta.json");
 const LEADERBOARDS_2026_PATH = path.join(REPO_ROOT, "public/data/leaderboards/season/2026.json");
 const STORIES_PATH = path.join(REPO_ROOT, "public/data/matchups/stories_2026.json");
+const TRACK_RECORD_PATH = path.join(PREDICTIONS_DIR, "track_record.json");
 
 function run(cmd: string, args: string[], label: string): void {
   console.log(`\n> ${label}`);
@@ -488,6 +490,30 @@ function mergeWeeksCaptured(week: number): void {
   });
 }
 
+/** Re-grade every frozen snapshot against the final scores on file and write
+ *  predictions/track_record.json (the /matchups footer). Rebuilt from scratch
+ *  each run — it is a pure function of the snapshots and the schedule, and
+ *  reads the snapshots only, never changes them. */
+function writeTrackRecord(schedule: ScheduleDoc): string[] {
+  const meta = readJson<{ weeks_captured?: number[] }>(PREDICTIONS_META_PATH);
+  const snapshots: SnapshotLite[] = [];
+  for (const wk of meta?.weeks_captured ?? []) {
+    const snap = readJson<SnapshotLite>(path.join(PREDICTIONS_DIR, `week_${wk}.json`));
+    if (snap) snapshots.push(snap);
+  }
+  const doc: TrackRecordDoc = {
+    schema_version: 1, season: SEASON, generated_at: new Date().toISOString(),
+    records: gradeSnapshots(snapshots, schedule),
+  };
+  writeJson(TRACK_RECORD_PATH, doc);
+  return doc.records.map((r) =>
+    `  ${r.basis}: ${r.games_graded} games (weeks ${r.weeks[0]}-${r.weeks[r.weeks.length - 1]}) — ` +
+    `winner model ${r.straight_up.model.hit}/${r.straight_up.model.n}, market ${r.straight_up.market.hit}/${r.straight_up.market.n}; ` +
+    `different winner: model right ${r.different_winner.model_right}/${r.different_winner.n}; ` +
+    `ATS ${r.ats.all.hit}/${r.ats.all.n} (hero ${r.ats.hero.hit}/${r.ats.hero.n}, standard ${r.ats.standard.hit}/${r.ats.standard.n}, tail ${r.ats.tail.hit}/${r.ats.tail.n})`
+  );
+}
+
 function main(): void {
   console.log("=== /matchups weekly refresh (docs/MATCHUPS_REFRESH.md) ===");
 
@@ -555,6 +581,7 @@ function main(): void {
   );
   writeJson(predPath, predDoc);
   mergeWeeksCaptured(Number(week));
+  const trackSummary = writeTrackRecord(scheduleAfter);
 
   console.log("\n=== Schedule: newly-final games this run ===");
   const schedDiff = diffSchedule(scheduleBefore, scheduleAfter);
@@ -569,6 +596,9 @@ function main(): void {
 
   console.log(`\n=== Prediction snapshot: week ${week} (${path.relative(REPO_ROOT, predPath)}) ===`);
   console.log(predSummary.join("\n"));
+
+  console.log("\n=== Track record (predictions/track_record.json) ===");
+  console.log(trackSummary.length ? trackSummary.join("\n") : "  nothing graded yet");
 
   console.log(
     "\nDone. Nothing committed — review with `git status` / `git diff`, then commit and push yourself."

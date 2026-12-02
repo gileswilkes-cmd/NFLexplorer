@@ -658,6 +658,48 @@ def stat_line(p: dict | None) -> str | None:
     return None
 
 
+def _practice_short(text: str | None) -> str | None:
+    if not text:
+        return None
+    t = text.lower()
+    return "DNP" if "did not" in t else "limited" if "limited" in t else "full practice" if "full" in t else None
+
+
+def _injury_short(text: str | None) -> str | None:
+    if not text:
+        return None
+    t = str(text).lower()
+    if "not injury related" in t:
+        rest = t.split("-", 1)[1].strip() if "-" in t else ""
+        return rest.replace(" matter", "") or "not injury related"
+    return t
+
+
+def short_status(st: dict) -> str:
+    """The collapsed-card label for an availability state, e.g. "DNP wk 12 — personal",
+    "Out wk 12 — fibula", "no wk 13 report". describe_status() is the full text."""
+    def label(report_status, practice, injury, wk=None) -> str:
+        head = report_status or _practice_short(practice) or "listed"
+        when = f" wk {wk}" if wk is not None else ""
+        inj = _injury_short(injury)
+        return f"{head}{when}" + (f" — {inj}" if inj else "")
+
+    if st["state"] == "left_team":
+        return f"now with {st['current_team']}"
+    if st["state"] == "reserve":
+        return "on reserve"
+    if st["state"] == "listed":
+        return label(st["report_status"], st["practice_status"], st["injury"])
+    if st["state"] == "not_listed":
+        return f"not on wk {st['report_week']} report"
+    last = st.get("last_report")
+    if last:
+        return label(last["report_status"], last["practice_status"], last["injury"], last["week"])
+    if st.get("roster_status") == "INA":
+        return f"inactive wk {st['roster_week']}"
+    return f"no wk {st['week']} report"
+
+
 def describe_status(st: dict) -> str:
     """One honest phrase for a player's availability state."""
     if st["state"] == "left_team":
@@ -767,6 +809,7 @@ def build_team_qb(team: str, week: int, depth: dict, avail: Availability, starts
             "epa_per_play_2026": lines.get(proj_id, {}).get("epa_per_play") if proj_id else None,
             "status": proj_status,
             "status_text": describe_status(proj_status) if proj_status else None,
+            "status_short": short_status(proj_status) if proj_status else None,
             "basis": "depth chart rank 1" if not skipped else "depth chart, next man up",
         },
         "skipped_above": [
@@ -775,7 +818,8 @@ def build_team_qb(team: str, week: int, depth: dict, avail: Availability, starts
         "depth_chart": [{"rank": int(r), "gsis_id": gid, "name": name} for r, gid, name in chart[:3]],
         "season_primary": {"gsis_id": primary, "name": nm(primary), "starts": start_counts.get(primary, 0),
                            "line_2026": stat_line(lines.get(primary)),
-                           "status_text": describe_status(avail.status(primary, team)) if primary else None} if primary else None,
+                           "status_text": describe_status(avail.status(primary, team)) if primary else None,
+                           "status_short": short_status(avail.status(primary, team)) if primary else None} if primary else None,
         "last_game": {"week": last["week"], "gsis_id": last["gsis_id"], "name": nm(last["gsis_id"]), "dropbacks": last["dropbacks"]} if last else None,
         "starts_by_qb": [{"gsis_id": k, "name": nm(k), "starts": v} for k, v in sorted(start_counts.items(), key=lambda kv: -kv[1])],
         "situation": situation,
@@ -792,7 +836,7 @@ def build_key_players(team: str, depth: dict, avail: Availability, lines: dict[s
         pid, name, rank, skipped = rb
         st = avail.status(pid, team)
         out.append({"role": "RB1", "gsis_id": pid, "name": name, "line_2026": stat_line(lines.get(pid)), "status": st,
-                    "status_text": describe_status(st), "in_for": [n for _, n in skipped]})
+                    "status_text": describe_status(st), "status_short": short_status(st), "in_for": [n for _, n in skipped]})
     rec = sorted((p for pid, p in lines.items() if p["pos"] in ("WR", "TE") and p.get("team") == team and p.get("targets")),
                  key=lambda p: -p["targets"])
     ids = {id(p): pid for pid, p in lines.items()}
@@ -800,7 +844,8 @@ def build_key_players(team: str, depth: dict, avail: Availability, lines: dict[s
         pid = ids[id(p)]
         st = avail.status(pid, team)
         out.append({"role": p["pos"], "gsis_id": pid, "name": p["name"], "targets_2026": int(p["targets"]),
-                    "line_2026": stat_line(p), "status": st, "status_text": describe_status(st), "in_for": []})
+                    "line_2026": stat_line(p), "status": st, "status_text": describe_status(st),
+                    "status_short": short_status(st), "in_for": []})
     return out
 
 
@@ -808,9 +853,11 @@ def build_key_players(team: str, depth: dict, avail: Availability, lines: dict[s
 # angles
 # ---------------------------------------------------------------------------
 
-def angle(kind: str, score: float, headline: str, detail: list[str], data: dict) -> dict:
+def angle(kind: str, score: float, headline: str, detail: list[str], data: dict, short: str | None = None) -> dict:
+    """`headline` is the full sentence (expanded card); `headline_short` is what the
+    collapsed card shows — the same fact with report text reduced to a label."""
     return {"type": kind, "score": round(clip(score)), "weighted": round(clip(score) * WEIGHTS[kind], 1),
-            "headline": headline, "detail": detail, "data": data}
+            "headline": headline, "headline_short": short or headline, "detail": detail, "data": data}
 
 
 def team_stakes_block(t: str, lg: League, sim: dict, cond: dict, prov: dict, standing: dict) -> dict:
@@ -941,7 +988,7 @@ OUT_OF_RACE_FACTOR = 0.5
 
 def qb_angle(g, qbs: dict[str, dict], keys: dict[str, list[dict]], dead: set[str]) -> dict:
     a, h = g.away_team, g.home_team
-    notes: list[tuple[float, str]] = []
+    notes: list[tuple[float, str, str]] = []      # (score, full sentence, collapsed-card version)
     for t in (a, h):
         n_start = len(notes)
         q = qbs[t]
@@ -950,68 +997,81 @@ def qb_angle(g, qbs: dict[str, dict], keys: dict[str, list[dict]], dead: set[str
         name = p["name"] or "unknown"
         starts = p["starts_2026"]
         st = p["status"] or {}
+        n_starts = f"{starts} start{'s' if starts != 1 else ''}"
         if sit == "first_start":
             why = f" {prim['name']} ({prim['starts']} starts): {prim['status_text']}." if prim else ""
-            notes.append((base, f"{t}: {name} is in line for his first start of 2026.{why}"))
+            why_s = f" {prim['name']}: {prim['status_short']}." if prim else ""
+            notes.append((base, f"{t}: {name} is in line for his first start of 2026.{why}",
+                          f"{t}: {name} in line for his first start of 2026.{why_s}"))
         elif sit == "change":
-            notes.append((base, f"{t}: {name} ({starts} start{'s' if starts != 1 else ''}) is projected to start; "
-                                f"{last['name']} started week {last['week']}."
-                                + (f" Usual starter {prim['name']}: {prim['status_text']}." if prim and prim['gsis_id'] not in (p['gsis_id'], last['gsis_id']) else "")))
+            other = prim and prim["gsis_id"] not in (p["gsis_id"], last["gsis_id"])
+            notes.append((base, f"{t}: {name} ({n_starts}) is projected to start; {last['name']} started week {last['week']}."
+                                + (f" Usual starter {prim['name']}: {prim['status_text']}." if other else ""),
+                          f"{t}: {name} ({n_starts}) projected to start; {last['name']} started wk {last['week']}."
+                          + (f" {prim['name']}: {prim['status_short']}." if other else "")))
         elif sit == "returning":
             lr = st.get("last_report")
             why = f" (week {lr['week']} report: {lr['report_status'] or 'no game designation'}{', ' + str(lr['injury']).lower() if lr['injury'] else ''})" if lr else ""
             if p["expectation"]:
-                notes.append((base, f"{t}: {name} ({starts} starts) expected back — no week {g.week} report yet. He is back on top of the "
-                                    f"depth chart after missing week {last['week']}{why}; {last['name']} started that game."))
+                notes.append((base, f"{t}: {name} ({n_starts}) expected back — no week {g.week} report yet. He is back on top of the "
+                                    f"depth chart after missing week {last['week']}{why}; {last['name']} started that game.",
+                              f"{t}: {name} expected back — no report yet ({p['status_short']})."))
             else:
-                notes.append((base, f"{t}: {name} ({starts} starts) is back on top of the depth chart ({p['status_text']}); "
-                                    f"{last['name']} started week {last['week']}."))
+                notes.append((base, f"{t}: {name} ({n_starts}) is back on top of the depth chart ({p['status_text']}); "
+                                    f"{last['name']} started week {last['week']}.",
+                              f"{t}: {name} back on top of the depth chart ({p['status_short']})."))
         elif sit == "backup_continuing":
             # old news after a few starts
             base = base if starts <= 2 else 30
-            notes.append((base, f"{t}: {name} is projected to start again ({starts} start{'s' if starts != 1 else ''} this season). "
-                                f"{prim['name']} ({prim['starts']} starts): {prim['status_text']}."))
+            notes.append((base, f"{t}: {name} is projected to start again ({n_starts} this season). "
+                                f"{prim['name']} ({prim['starts']} starts): {prim['status_text']}.",
+                          f"{t}: {name} projected again ({n_starts}). {prim['name']}: {prim['status_short']}."))
         elif sit == "unknown":
-            notes.append((base, f"{t}: no quarterback on the current depth chart."))
+            notes.append((base, f"{t}: no quarterback on the current depth chart.", f"{t}: no quarterback on the depth chart."))
         # availability of the projected starter
         rs = st.get("report_status")
         if rs in ("Questionable", "Doubtful"):
-            notes.append(({"Doubtful": 75, "Questionable": 55}[rs], f"{t}: {name} is {rs} ({p['status_text']})."))
+            notes.append(({"Doubtful": 75, "Questionable": 55}[rs], f"{t}: {name} is {rs} ({p['status_text']}).",
+                          f"{t}: {name} — {p['status_short']}."))
         elif st.get("state") == "listed" and st.get("practice_status") and "Did Not" in st["practice_status"]:
-            notes.append((45, f"{t}: {name} did not practise ({p['status_text']})."))
+            notes.append((45, f"{t}: {name} did not practise ({p['status_text']}).", f"{t}: {name} — {p['status_short']}."))
         elif sit != "returning" and st.get("state") == "no_report_yet" and st.get("last_report") and st["last_report"]["report_status"] in ("Out", "Doubtful", "Questionable"):
             lr = st["last_report"]
-            notes.append((50, f"{t}: {name} was {lr['report_status']} on the week {lr['week']} report; no week {g.week} report yet."))
+            notes.append((50, f"{t}: {name} was {lr['report_status']} on the week {lr['week']} report; no week {g.week} report yet.",
+                          f"{t}: {name} — {p['status_short']}; no wk {g.week} report yet."))
         for c in q["conflicts"]:
-            notes.append((35 if c["settled_by"] else 55, c["text"]))
+            short = (f"{t} QB: sources disagree ({c['depth_chart']} v {c['schedule_feed']})." if c["kind"] == "projected_starter"
+                     else f"{t} QB, last game: settled against play-by-play.")
+            notes.append((35 if c["settled_by"] else 55, c["text"], short))
         for kp in keys[t]:
-            s = kp["status"]
-            if s["state"] == "reserve" or s.get("report_status") in ("Out", "Doubtful"):
-                notes.append((25, f"{t}: {kp['name']} ({kp['role']}, {kp['line_2026'] or 'no 2026 line'}) — {kp['status_text']}."))
-            elif s.get("report_status") == "Questionable":
-                notes.append((12, f"{t}: {kp['name']} ({kp['role']}) is Questionable."))
+            ks = kp["status"]
+            if ks["state"] == "reserve" or ks.get("report_status") in ("Out", "Doubtful"):
+                notes.append((25, f"{t}: {kp['name']} ({kp['role']}, {kp['line_2026'] or 'no 2026 line'}) — {kp['status_text']}.",
+                              f"{t}: {kp['name']} ({kp['role']}) — {kp['status_short']}."))
+            elif ks.get("report_status") == "Questionable":
+                notes.append((12, f"{t}: {kp['name']} ({kp['role']}) is Questionable.", f"{t}: {kp['name']} ({kp['role']}) — {kp['status_short']}."))
         if t in dead:
-            notes[n_start:] = [(sc * OUT_OF_RACE_FACTOR, tx) for sc, tx in notes[n_start:]]
+            notes[n_start:] = [(sc * OUT_OF_RACE_FACTOR, full, short) for sc, full, short in notes[n_start:]]
     notes.sort(key=lambda n: -n[0])
     if not notes:
         top = 0.0
         pa, ph = qbs[a]["projected"], qbs[h]["projected"]
-        headline = f"Both regular starters projected: {pa['name']} ({a}) and {ph['name']} ({h})."
+        headline = short = f"Both regular starters projected: {pa['name']} ({a}) and {ph['name']} ({h})."
         detail = []
     else:
         top = notes[0][0] + sum(min(n[0], 40) * 0.25 for n in notes[1:3])
-        headline = notes[0][1]
+        headline, short = notes[0][1], notes[0][2]
         detail = [n[1] for n in notes[1:]]
     waiting = [t for t in (a, h) if (qbs[t]["projected"]["status"] or {}).get("state") == "no_report_yet"]
     if waiting:
         who = "either team" if len(waiting) == 2 else waiting[0]
         detail.append(f"No week {g.week} injury report posted yet for {who} — availability is from the depth chart and roster status only.")
-    return angle("qb", top, headline, detail, {"qb": {a: qbs[a], h: qbs[h]}, "key_players": {a: keys[a], h: keys[h]}})
+    return angle("qb", top, headline, detail, {"qb": {a: qbs[a], h: qbs[h]}, "key_players": {a: keys[a], h: keys[h]}}, short)
 
 
 def form_angle(g, lg: League, form: dict[str, dict], dead: set[str]) -> dict:
     a, h = g.away_team, g.home_team
-    notes: list[tuple[float, str]] = []
+    notes: list[tuple[float, str, str]] = []
     flagged = []
     for t in (a, h):
         n_start = len(notes)
@@ -1025,21 +1085,22 @@ def form_angle(g, lg: League, form: dict[str, dict], dead: set[str]) -> dict:
                 allowed = " allowed" if u.endswith("_def") else ""
                 notes.append((clip((abs(f["z"]) - 1) * 40, 0, 90),
                               f"{t} {UNIT_LABEL[u]} {verb}: {f['last']['epa']:+.3f} EPA/play{allowed} over the last {f['last']['games']} "
-                              f"(weeks {wk[0]}-{wk[-1]}, {f['last']['plays']} plays) against {f['prior']['epa']:+.3f} in the {f['prior']['games']} before."))
+                              f"(weeks {wk[0]}-{wk[-1]}, {f['last']['plays']} plays) against {f['prior']['epa']:+.3f} in the {f['prior']['games']} before.",
+                              f"{t} {UNIT_LABEL[u]} {verb} over the last {f['last']['games']}: {f['last']['epa']:+.2f} EPA/play{allowed}, from {f['prior']['epa']:+.2f}."))
                 flagged.append({"team": t, "unit": u, "trend": f["trend"], "z": f["z"], "delta": f["delta"]})
         s = lg.streak(t)
         if s and s["length"] >= STREAK_MIN and s["kind"] in ("W", "L"):
-            notes.append((30 + 10 * (s["length"] - STREAK_MIN),
-                          f"{t} have {'won' if s['kind'] == 'W' else 'lost'} {s['length']} in a row."))
+            txt = f"{t} have {'won' if s['kind'] == 'W' else 'lost'} {s['length']} in a row."
+            notes.append((30 + 10 * (s["length"] - STREAK_MIN), txt, txt))
         if t in dead:
-            notes[n_start:] = [(sc * OUT_OF_RACE_FACTOR, tx) for sc, tx in notes[n_start:]]
+            notes[n_start:] = [(sc * OUT_OF_RACE_FACTOR, tx, sh) for sc, tx, sh in notes[n_start:]]
     notes.sort(key=lambda n: -n[0])
     if notes:
         score = notes[0][0] + sum(n[0] * 0.3 for n in notes[1:3])
-        headline, detail = notes[0][1], [n[1] for n in notes[1:]]
+        headline, short, detail = notes[0][1], notes[0][2], [n[1] for n in notes[1:]]
     else:
         score, detail = 0.0, []
-        headline = "No unit on either side has moved clearly off its season level over the last four games."
+        headline = short = "No unit on either side has moved clearly off its season level over the last four games."
     summary = {}
     for t in (a, h):
         last4 = lg.results[t][-FORM_WINDOW:]
@@ -1050,7 +1111,7 @@ def form_angle(g, lg: League, form: dict[str, dict], dead: set[str]) -> dict:
             "units": {u: {k: form[t][u][k] for k in ("season", "last", "prior", "delta", "z", "trend")} for u in UNITS if u in form[t]},
         }
     return angle("form", score, headline, detail, {"teams": summary, "flagged": flagged,
-                                                  "rule": f"last {FORM_WINDOW} games v the games before, flagged at |z| >= {FORM_Z}"})
+                                                  "rule": f"last {FORM_WINDOW} games v the games before, flagged at |z| >= {FORM_Z}"}, short)
 
 
 def matchup_angle(g, ratings: dict, league_means: dict[str, float]) -> dict:
@@ -1071,7 +1132,9 @@ def matchup_angle(g, ratings: dict, league_means: dict[str, float]) -> dict:
                 f"the biggest gap in this game, in the {who}'s favour.")
     detail = [f"{r['off_team']} {r['kind']} O {ordinal(r['off_rank'])} v {r['def_team']} {r['kind']} D {ordinal(r['def_rank'])}: "
               f"{r['edge_epa']:+.3f} EPA/play v an average pairing." for r in rows if r is not top]
-    return angle("matchup", abs(top["edge_epa"]) / 0.25 * 100, headline, detail, {"units": rows, "top": top})
+    short = (f"{top['off_team']} {top['kind']} offence ({ordinal(top['off_rank'])}) v {top['def_team']} {top['kind']} defence "
+             f"({ordinal(top['def_rank'])}): the biggest gap here, favouring the {who}.")
+    return angle("matchup", abs(top["edge_epa"]) / 0.25 * 100, headline, detail, {"units": rows, "top": top}, short)
 
 
 def divergence_angle(g, nets: dict, odds: dict | None, qb_changed: list[tuple[str, str]]) -> dict:
@@ -1276,16 +1339,20 @@ def build() -> dict:
             # Amendment (c): say plainly there is nothing on it; other angles follow, never invented.
             stakes = next(x for x in angles if x["type"] == "stakes")
             angles = [stakes] + [x for x in angles if x is not stakes]
-            headline, subline = stakes["headline"], (live[0]["headline"] if live else None)
+            lead_a, sub_a = stakes, (live[0] if live else None)
         else:
-            headline = angles[0]["headline"]
-            subline = angles[1]["headline"] if len(angles) > 1 and angles[1]["score"] > 0 else None
+            lead_a = angles[0]
+            sub_a = angles[1] if len(angles) > 1 and angles[1]["score"] > 0 else None
+        headline, subline = lead_a["headline"], (sub_a["headline"] if sub_a else None)
         games.append({
             "game_id": g.game_id, "away": a, "home": h,
             "kickoff": {"date": g.gameday, "weekday": g.weekday, "time_et": g.gametime},
             "rest_days": {a: None if pd.isna(g.away_rest) else int(g.away_rest), h: None if pd.isna(g.home_rest) else int(g.home_rest)},
             "priority": priority, "tier": None, "nothing_on_it": dead,
-            "headline": headline, "subline": subline, "angles": angles,
+            "headline": headline, "subline": subline,
+            "headline_short": lead_a["headline_short"], "subline_short": sub_a["headline_short"] if sub_a else None,
+            "subline_type": sub_a["type"] if sub_a else None,
+            "angles": angles,
         })
 
     by_priority = sorted(games, key=lambda x: -x["priority"])
@@ -1313,7 +1380,7 @@ def build() -> dict:
     for label, kind in (("Biggest stakes", "stakes"), ("Quarterback watch", "qb"), ("Form", "form"), ("Model v market", "divergence")):
         b = best(kind)
         if b:
-            slate_lines.append({"label": label, "game_id": b[1]["game_id"], "game": f"{b[1]['away']} @ {b[1]['home']}", "text": b[0]["headline"]})
+            slate_lines.append({"label": label, "game_id": b[1]["game_id"], "game": f"{b[1]['away']} @ {b[1]['home']}", "text": b[0]["headline_short"]})
     dead_games = [f"{gm['away']} @ {gm['home']}" for gm in ranked if gm["nothing_on_it"]]
     if dead_games:
         slate_lines.append({"label": "Nothing on it", "game_id": None, "game": None, "text": ", ".join(dead_games)})
@@ -1384,9 +1451,9 @@ def print_report(doc: dict) -> None:
     for gm in doc["games"]:
         k = gm["kickoff"]
         print(f"\n#{gm['priority_rank']} [{gm['tier'].upper()}] {gm['away']} @ {gm['home']}  {k['weekday']} {k['date']} {k['time_et']} ET  priority {gm['priority']}")
-        print(f"   HEADLINE: {gm['headline']}")
-        if gm["subline"]:
-            print(f"   SUBLINE : {gm['subline']}")
+        print(f"   HEADLINE: {gm['headline_short']}")
+        if gm["subline_short"]:
+            print(f"   SUBLINE : {gm['subline_short']}")
         for x in gm["angles"]:
             print(f"   - {x['type']:10s} score {x['score']:3d} (weighted {x['weighted']:4.1f})  {x['headline']}")
             for d in x["detail"]:

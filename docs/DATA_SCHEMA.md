@@ -976,12 +976,16 @@ source has nothing the document carries an explicit state, never a guess.
       "priority": 61.9, "priority_rank": 2,
       "tier": "lead",                         // "lead" | "standard" | "brief"
       "nothing_on_it": false,                 // true = both teams eliminated or under 1%
-      "headline": "…", "subline": "…",        // the top two angles' headlines
+      "headline": "…", "subline": "…",        // the top two angles' headlines, full text
+      "headline_short": "…", "subline_short": "…",   // collapsed-card versions: report text as a label
+      "subline_type": "qb",                   // which angle the sub-line came from
       "angles": [                             // all five, ranked by `weighted`
         { "type": "stakes",                   // "stakes" | "qb" | "form" | "matchup" | "divergence"
           "score": 77,                        // 0-100
           "weighted": 26.8,                   // score x method.weights[type]
-          "headline": "…", "detail": ["…"],
+          "headline": "…",                    // full sentence (expanded card)
+          "headline_short": "…",              // collapsed card, e.g. "… Aaron Rodgers: DNP wk 12 — personal."
+          "detail": ["…"],
           "data": { /* the numbers the text was built from — see below */ } }
       ]
     }
@@ -1004,7 +1008,7 @@ source has nothing the document carries an explicit state, never a guess.
   1 = hardest), `division_record`, `conference_record`. Plus `both_out_of_race`,
   `division_game`, `this_week_flags`.
 - **qb** — `qb.{code}`: `projected` (`gsis_id`, `name`, `depth_rank`, `starts_2026`,
-  `line_2026`, `epa_per_play_2026`, `status`, `status_text`, `basis`), `skipped_above`,
+  `line_2026`, `epa_per_play_2026`, `status`, `status_text` (full), `status_short` (label), `expectation`, `basis`), `skipped_above`,
   `depth_chart` (top 3), `season_primary`, `last_game` (starter per play-by-play: the
   quarterback who took the team's first dropback), `starts_by_qb`, `situation`
   (`settled` | `change` | `returning` | `first_start` | `backup_continuing` | `unknown`),
@@ -1037,3 +1041,34 @@ games frozen before schema 3.
 **Parked follow-up — 2026 defensive player stats.** The 2026 boards cover QB/RB/WR/TE
 only, so the stories carry no defensive players. Building DL/LB/DB season-to-date boards
 (`build_player_leaderboards_2026`) would bring them back.
+
+## `predictions/track_record.json` (Matchups product — the model graded)
+
+Written by `ingest/refresh_week.ts` on every refresh (`src/lib/trackRecord.ts`): every
+frozen snapshot re-graded against the final scores on file. One record per
+`ratings_basis`, so the pure-2025 model and the blended model keep separate records.
+Only divergence-era games count (schema 2+, so week 1 is not graded).
+
+```jsonc
+{
+  "schema_version": 1, "season": 2026, "generated_at": "…",
+  "records": [
+    {
+      "basis": "2025",                       // or "blend-2025-2026"
+      "weeks": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      "games_graded": 162,
+      "straight_up": {                       // picked the winner; level games left out
+        "model":  { "hit": 102, "n": 160, "push": 0 },   // divergence.model_lean
+        "market": { "hit": 109, "n": 161, "push": 0 }    // divergence.market_lean
+      },
+      "different_winner": { "n": 38, "model_right": 16 },
+      "ats": {                               // the model's side of the divergence v the spread, by tier
+        "all": { "hit": 83, "n": 157, "push": 5 },
+        "hero": { "hit": 4, "n": 11, "push": 1 },
+        "standard": { "hit": 25, "n": 37, "push": 1 },
+        "tail": { "hit": 54, "n": 109, "push": 3 }
+      }
+    }
+  ]
+}
+```
